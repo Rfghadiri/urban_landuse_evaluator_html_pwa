@@ -456,6 +456,51 @@ ULE 2.0 establishes a foundation for further development in:
 
 ---
 
+# Urban Land-Use Evaluator (ULE v2.11) — Release Notes & Methodological Documentation
+
+## Overview
+**Urban Land-Use Evaluator (ULE v2.11)** is an integrated, client-side urban planning, spatial analysis, and decision-support web application designed for evaluating urban land-use per-capita compliance, service accessibility, spatio-temporal land-use forecasting, and automated zoning classification.
+
+---
+
+## Key Features Added in This Version
+
+### 1. Existing RSMG Zoning Generator & Spatial Mix-Use Detection
+* **Automated 4-Zone Classification:** Maps existing parcel land uses into the four primary zoning categories:
+  * **R (Residential):** Housing and residential parcels.
+  * **S (Service & Activity):** Commercial, educational, administrative, healthcare, cultural, religious, sports, municipal utilities, and industrial uses.
+  * **M (Mixed-Use):** Tourism/recreational, historical zones, and spatially detected multi-functional clusters.
+  * **G (Green & Conservation):** Urban parks, gardens, agricultural lands, natural corridors, and protective buffers.
+* **Edge-to-Edge Spatial Neighborhood Mix-Use Detector (`M-Mix`):** Uses a spatial grid index and exact polygon segment-to-segment distance calculations (`segSegDistSq`) to evaluate functional diversity within a configurable proximity radius (default: **55 meters**, adjustable e.g. 50–60 m). Any parcel surrounded by at least 2 (or all 3) distinct functional categories (`R`, `S`, `G`) within the threshold radius is automatically reclassified as Mixed-Use (`M`), while preserving its original classification in a `BASE_CODE` attribute.
+* **Zero-Dependency Binary Shapefile & ZIP Exporter:** Generates and bundles valid ESRI Shapefile archives (`.shp`, `.shx`, `.dbf` with UTF-8 encoding, `.prj`, and `.cpg`) alongside `.csv` summaries directly in the browser without external GIS libraries.
+
+### 2. Spatio-Temporal Land-Use Forecasting (CA–Markov Module)
+* **Two-Epoch Calibration ($T_0 \rightarrow T_1$):** Ingests historical polygon Shapefiles or CSV tables for two baseline years to compute empirical transition probability matrices ($P$).
+* **Continuous-Time Horizon Projection ($T_2$):** Computes integer and fractional matrix powers ($P^k$ via binary exponentiation and Denman–Beavers matrix square-root iteration) to project land-use demand to any target year or time step ($\Delta t$).
+* **Cellular Automata Spatial Allocation:** Allocates projected land-use quotas onto a configurable spatial grid ($36\times 36$, $48\times 48$, or $64\times 64$) using a $3\times 3$ Moore neighborhood suitability filter combined with green-space conservation constraints, and feeds projected areas directly back into the main per-capita evaluator.
+
+### 3. Interactive AI Planning Agent & Live DOM Controller
+* **Full UI & Parameter Control (`applyAgentActions`):** Connects to a FastAPI/Groq LLM backend (`/api/ai/chat`) with live project context injection (`projectContext()`), enabling natural-language execution of population updates, land-use area edits, standard overrides, tab navigation, buffer/network parameters, CA–Markov runs, and RSMG map generation.
+* **Embedded In-Browser Python Workspace (Pyodide):** Runs live Python scripts (including `pandas` via `micropip`) directly against active project variables (`app_results`, `app_raw_rows`, `app_standards`, `app_population`).
+
+### 4. Offline Road-Network Accessibility & Service Buffer Analysis
+* **Planar Graph & Multi-Source Dijkstra Routing:** Parses PolyLine road Shapefiles (`.shp`), resolves geometric intersections into topological nodes/edges, snaps service facilities within a threshold distance, and computes true network-distance service areas.
+* **Service Buffer & Coordinate Transformation:** Computes Euclidean catchment buffers in projected UTM coordinates, evaluates cross-service overlap, and converts UTM coordinates to WGS84 (`Lat/Lon`) for optional OpenStreetMap/Leaflet overlay.
+
+---
+
+## Theoretical, Regulatory & Computational Foundations
+
+1. **Statutory Iranian Urban Land-Use Standards:**
+   * **Supreme Council of Urban Planning and Architecture of Iran (SCUPA) Resolution (Approved 1389/03/10, Table 3):** Provides the core per-capita benchmarks ($\text{m}^2/\text{capita}$), population-tier thresholds (`<50k`, `50k–250k`, `250k–1M`, `>1M`), commercial/service adjustment rules ($+0.5\text{ m}^2$), and qualitative evaluation rules embedded in `STANDARDS`.
+2. **RSMG Zoning & Mixed-Use Urban Theory:**
+   * **Functional Zoning & Form-Based Classification (R-S-M-G):** Structures urban fabric into Residential, Activity/Service, Mixed, and Green/Conservation zones with sub-zone traceability (`R1/R2`, `S1–S3`, `M2`, `G1–G3`).
+   * **Spatial Proximity & Functional Diversity Theory (Jacobs / New Urbanism):** Operationalizes mixed-use neighborhoods not merely by single-parcel dual coding, but by fine-grained functional co-location within a walkable micro-catchment ($50\text{–}60\text{ m}$ edge-to-edge buffer).
+3. **Quantitative Spatial & Computational Methods:**
+   * **Markov Chains & Cellular Automata (CA–Markov):** Combines stochastic transition matrices ($P_{ij}$) for macro-level quantity estimation with local $3\times 3$ Moore neighborhood transition rules for spatial contiguity.
+   * **Computational Geometry & Graph Theory:** Uses the Shoelace formula for polygon area calculation, ray-casting (`pointInRing`) for rasterization, spatial grid hashing with segment-to-segment distance metrics for neighborhood queries, and multi-source Dijkstra's algorithm for shortest-path network accessibility.
+   * **Strategic Planning Frameworks:** Automates rule-based **SWOT** extraction and **TOWS** strategic matrix synthesis from quantitative per-capita deficits and surpluses.
+
 ## Project Objective
 
 The long-term objective of Urban Land Use Evaluator is to develop an extensible computational environment that integrates:
