@@ -1,0 +1,134 @@
+import sqlite3
+import json
+import pandas as pd
+import geopandas as gpd
+from shapely.geometry import Polygon, MultiPolygon
+
+
+def parse_ring_coords(ring):
+    """تبدیل آرایه مختصات استخراج‌شده از برنامه به نقاط استاندارد (x, y)"""
+    pts = []
+    for pt in ring:
+        if isinstance(pt, dict):
+            x = pt.get("x") or pt.get("lng") or pt.get("lon")
+            y = pt.get("y") or pt.get("lat")
+            if x is not None and y is not None:
+                pts.append((float(x), float(y)))
+        elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            pts.append((float(pt[0]), float(pt[1])))
+    # بستن حلقه چندضلعی در صورت باز بودن
+    if len(pts) >= 3 and pts[0] != pts[-1]:
+        pts.append(pts[0])
+    return pts
+
+
+def build_geometry(geom_json_str: str):
+    """ساخت هندسه Shapely از رشته JSON ذخیره شده در جدول parcels"""
+    if not geom_json_str:
+        return None
+    try:
+        data = json.loads(geom_json_str)
+    except Exception:
+        return None
+
+    if not isinstance(data, list) or len(data) == 0:
+        return None
+
+    # حالت 1: لیست ساده از نقاط [[x,y], [x,y], ...]
+    first = data[0]
+    if isinstance(first, (int, float)):
+        return None
+    if isinstance(first, dict) or (
+        isinstance(first, (list, tuple)) and len(first) >= 2 and isinstance(first[0], (int, float))
+    ):
+        pts = parse_ring_coords(data)
+        return Polygon(pts) if len(pts) >= 4 else None
+
+    # حالت 2: چند حلقه (Polygon با حفره یا MultiPolygon)
+    polygons = []
+    for part in data:
+        if not isinstance(part, list) or len(part) == 0:
+            continue
+        # بررسی اینکه آیا زیرمجموعه خود شامل چند حلقه است یا یک حلقه ساده
+        if isinstance(part[0], dict) or (
+            isinstance(part[0], (list, tuple)) and len(part[0]) >= 2 and isinstance(part[0][0], (int, float))
+        ):
+            pts = parse_ring_coords(part)
+            if len(pts) >= 4:
+                polygons.append(Polygon(pts))
+        else:
+            # حلقه بیرونی و حلقه‌های داخلی (holes)
+            exterior = parse_ring_coords(part[0])
+            interiors = [parse_ring_coords(hole) for hole in part[1:] if len(parse_ring_coords(hole)) >= 4]
+            if len(exterior) >= 4:
+                polygons.append(Polygon(exterior, interiors))
+
+    if not polygons:
+        return None
+    return polygons[0] if len(polygons) == 1 else MultiPolygon(polygons)
+
+
+def export_sqlite_to_gis(
+    db_path: str,
+    output_path: str = "urban_parcels_arcgis.gpkg",
+    epsg_code: int = 32639,  # 32639 = WGS 84 / UTM zone 39N | برای ایران معمولاً 32638 تا 32641 است
+    project_id: str = None,
+):
+    conn = sqlite3.connect(db_path)
+
+    query = """
+    SELECT
+        p.name AS project_name,
+        pr.parcel_id,
+        pr.input_use,
+        pr.standard_use,
+        pr.area_m2,
+        pr.geom_json,
+        e.per_capita,
+        e.min_std,
+        e.max_std,
+        e.status AS eval_status
+    FROM parcels pr
+    JOIN projects p ON pr.project_id = p.id
+    LEFT JOIN evaluation_results e
+        ON pr.project_id = e.project_id AND pr.input_use = e.input_use
+    """
+    params = ()
+    if project_id:
+        query += " WHERE pr.project_id = ?"
+        params = (project_id,)
+
+    df = pd.read_sql_query(query, conn, params=params)
+    conn.close()
+
+    if df.empty:
+        print("⚠️ هیچ رکوردی در جدول parcels یافت نشد.")
+        return
+
+    df["geometry"] = df["geom_json"].apply(build_geometry)
+    valid_gdf = gpd.GeoDataFrame(df[df["geometry"].notna()].copy(), geometry="geometry", crs=f"EPSG:{epsg_code}")
+    valid_gdf.drop(columns=["geom_json"], inplace=True)
+
+    if valid_gdf.empty:
+        print("⚠️ رکوردهای جدول فاقد مختصات چندضلعی معتبر (geom_json) هستند.")
+        return
+
+    # اصلاح هندسه‌های دارای خودتقاطعی احتمالی برای سازگاری کامل با ArcGIS Pro
+    valid_gdf["geometry"] = valid_gdf["geometry"].buffer(0)
+
+    if output_path.lower().endswith(".shp"):
+        # کوتاه‌سازی خودکار نام ستون‌ها برای محدودیت 10 کاراکتری Shapefile
+        valid_gdf.to_file(output_path, driver="ESRI Shapefile", encoding="utf-8")
+    else:
+        valid_gdf.to_file(output_path, layer="parcels_evaluated", driver="GPKG")
+
+    print(f"✅ لایه مکانی با {len(valid_gdf)} عارضه در مسیر '{output_path}' (EPSG:{epsg_code}) ذخیره شد.")
+
+
+if __name__ == "__main__":
+    # تبدیل به GeoPackage (پیشنهادی برای ArcGIS Pro)
+    export_sqlite_to_gis(
+        db_path="urban_landuse_db_2026-12-11.sqlite",
+        output_path="urban_parcels_arcgis.gpkg",
+        epsg_code=32639,  # در صورت نیاز به زون دیگر مثلاً 38N از 32638 یا جغرافیایی از 4326 استفاده کنید
+    )
