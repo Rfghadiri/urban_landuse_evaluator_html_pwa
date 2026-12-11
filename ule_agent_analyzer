@@ -1,0 +1,134 @@
+import sqlite3
+import json
+import uuid
+from datetime import datetime
+import pandas as pd
+
+# در صورت استفاده از API سازگار با OpenAI / OpenRouter / Ollama:
+# from openai import OpenAI
+
+
+class UrbanLanduseAgentDB:
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self.conn = sqlite3.connect(db_path)
+        self.conn.row_factory = sqlite3.Row
+
+    def list_projects(self) -> pd.DataFrame:
+        return pd.read_sql_query("SELECT * FROM projects ORDER BY updated_at DESC", self.conn)
+
+    def get_evaluation_results(self, project_id: str = None) -> pd.DataFrame:
+        if project_id:
+            return pd.read_sql_query(
+                "SELECT * FROM evaluation_results WHERE project_id = ?",
+                self.conn,
+                params=(project_id,),
+            )
+        return pd.read_sql_query(
+            """
+            SELECT p.name AS project_name, e.*
+            FROM evaluation_results e
+            JOIN projects p ON e.project_id = p.id
+            """,
+            self.conn,
+        )
+
+    def get_memories(self, project_id: str = None) -> pd.DataFrame:
+        if project_id:
+            return pd.read_sql_query(
+                "SELECT * FROM agent_memories WHERE scope = 'global' OR project_id = ? ORDER BY created_at DESC",
+                self.conn,
+                params=(project_id,),
+            )
+        return pd.read_sql_query("SELECT * FROM agent_memories ORDER BY created_at DESC", self.conn)
+
+    def add_memory(self, content: str, project_id: str = "GLOBAL", scope: str = "global"):
+        """ثبت قانون یا مصوبه جدید در دیتابیس برای استفاده مجدد در رابط کاربری و جلسات بعدی"""
+        mem_id = f"mem_{uuid.uuid4().hex[:10]}"
+        now = datetime.utcnow().isoformat() + "Z"
+        self.conn.execute(
+            "INSERT INTO agent_memories (id, project_id, scope, content, created_at) VALUES (?, ?, ?, ?, ?)",
+            (mem_id, project_id if scope != "global" else "GLOBAL", scope, content, now),
+        )
+        self.conn.commit()
+        return mem_id
+
+    def run_readonly_sql(self, query: str) -> pd.DataFrame:
+        """اجرای امن کوئری‌های SELECT برای پاسخ به سوالات تحلیلی پیچیده"""
+        clean_q = query.strip().lower()
+        if not (clean_q.startswith("select") or clean_q.startswith("with")):
+            raise ValueError("فقط کوئری‌های خواندنی (SELECT) مجاز هستند.")
+        return pd.read_sql_query(query, self.conn)
+
+    def build_llm_context(self, project_id: str = None) -> str:
+        """ساخت پرامپت زمینه‌ای شامل خلاصه پروژه‌ها، سرانه‌ها و حافظه تحلیلی"""
+        projects_df = self.list_projects()
+        results_df = self.get_evaluation_results(project_id)
+        memories_df = self.get_memories(project_id)
+
+        context_parts = [
+            "=== مشخصات پروژه‌های ثبت‌شده ===",
+            projects_df.to_markdown(index=False) if not projects_df.empty else "پروژه‌ای یافت نشد.",
+            "\n=== نتایج ارزیابی سرانه‌ها و وضعیت کمبود/مازاد ===",
+            results_df.to_markdown(index=False) if not results_df.empty else "نتیجه‌ای یافت نشد.",
+            "\n=== قوانین، مصوبات و حافظه تحلیلی ثبت‌شده ===",
+            memories_df[["scope", "project_id", "content"]].to_markdown(index=False)
+            if not memories_df.empty
+            else "حافظه‌ای ثبت نشده است.",
+        ]
+        return "\n".join(context_parts)
+
+    def ask_agent(self, user_question: str, project_id: str = None, api_key: str = None, base_url: str = None, model: str = "gpt-4o-mini"):
+        """ارسال سوال به همراه تمام داده‌های دیتابیس به مدل زبانی"""
+        from openai import OpenAI
+
+        context = self.build_llm_context(project_id=project_id)
+        system_prompt = (
+            "شما دستیار تخصصی شهرسازی و برنامه‌ریزی کاربری اراضی هستید. "
+            "فقط بر اساس داده‌های دقیق پایگاه داده زیر و ضوابط ثبت‌شده در بخش حافظه تحلیلی پاسخ دهید. "
+            "اعداد مساحت (مترمربع) و سرانه را دقیق گزارش کنید.\n\n"
+            f"{context}"
+        )
+
+        client = OpenAI(api_key=api_key, base_url=base_url)
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_question},
+            ],
+            temperature=0.2,
+        )
+        return resp.choices[0].message.content
+
+    def close(self):
+        self.conn.close()
+
+
+# --- نمونه اجرا ---
+if __name__ == "__main__":
+    agent_db = UrbanLanduseAgentDB("urban_landuse_db_2026-12-11.sqlite")
+
+    print("📁 پروژه‌های موجود:")
+    print(agent_db.list_projects())
+
+    print("\n📊 خلاصه کمبودها در تمام پروژه‌ها:")
+    deficits = agent_db.run_readonly_sql("""
+        SELECT p.name AS project, e.standard_use, e.area_m2, e.per_capita, e.min_std, e.status
+        FROM evaluation_results e
+        JOIN projects p ON e.project_id = p.id
+        WHERE e.status LIKE '%کمبود%'
+    """)
+    print(deficits)
+
+    # ثبت یک یادداشت/قاعده جدید در دیتابیس (قابل بارگذاری مجدد در فایل HTML)
+    agent_db.add_memory("اولویت تأمین زمین در بازنگری طرح با کاربری فضای سبز و آموزشی است.", scope="global")
+
+    # نمونه اتصال به LLM (کلید خود را قرار دهید)
+    # answer = agent_db.ask_agent(
+    #     "وضعیت سرانه فضای سبز در پروژه‌ها چطور است و چه اولویت‌هایی در حافظه ثبت شده؟",
+    #     api_key="YOUR_API_KEY"
+    # )
+    # print(answer)
+
+    agent_db.close()
